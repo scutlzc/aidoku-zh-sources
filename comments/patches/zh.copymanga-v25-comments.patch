@@ -1,0 +1,200 @@
+diff --git a/sources/zh.copymanga/res/source.json b/sources/zh.copymanga/res/source.json
+index 1a137e27..97fc37ce 100644
+--- a/sources/zh.copymanga/res/source.json
++++ b/sources/zh.copymanga/res/source.json
+@@ -3,7 +3,7 @@
+ 		"id": "zh.copymanga",
+ 		"name": "拷貝漫畫",
+ 		"altNames": ["拷贝漫画"],
+-		"version": 24,
++		"version": 25,
+ 		"urls": [
+ 			"https://www.copy5000.com",
+ 			"https://www.copy4000.com",
+@@ -21,6 +21,7 @@
+ 		"minAppVersion": "0.7.1"
+ 	},
+ 	"config": {
++		"mangaComments": "pageDescription.v1",
+ 		"allowsBaseUrlSelect": true,
+ 		"hidesFiltersWhileSearching": true,
+ 		"supportsAuthorSearch": true,
+diff --git a/sources/zh.copymanga/src/lib.rs b/sources/zh.copymanga/src/lib.rs
+index 18fb3da7..a3806f68 100644
+--- a/sources/zh.copymanga/src/lib.rs
++++ b/sources/zh.copymanga/src/lib.rs
+@@ -1,6 +1,8 @@
+ #![no_std]
+ 
++mod aidoku_comments;
+ mod auth;
++mod comments;
+ mod favorites;
+ mod html;
+ mod json;
+@@ -265,5 +267,6 @@ register_source!(
+ 	DynamicListings,
+ 	ListingProvider,
+ 	BasicLoginHandler,
+-	NotificationHandler
++	NotificationHandler,
++	PageDescriptionProvider
+ );
+diff --git a/sources/zh.copymanga/src/aidoku_comments.rs b/sources/zh.copymanga/src/aidoku_comments.rs
+new file mode 100644
+index 00000000..247d8e13
+--- /dev/null
++++ b/sources/zh.copymanga/src/aidoku_comments.rs
+@@ -0,0 +1,53 @@
++// Copy this module into an aidoku-rs 0.3 source. See ../manga-comments.md.
++use aidoku::{
++	Page, PageContent, Result,
++	alloc::{String, Vec},
++	error,
++	serde::{Deserialize, Serialize},
++};
++
++#[derive(Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub struct Query {
++	pub manga_key: String,
++	pub page: u32,
++	pub parent_id: Option<String>,
++}
++
++#[derive(Serialize, Default)]
++#[serde(rename_all = "camelCase")]
++pub struct Item {
++	pub id: String,
++	pub author: String,
++	pub text: String,
++	pub date: Option<String>,
++	pub reply_count: u32,
++	pub concealed: bool,
++}
++
++#[derive(Serialize, Default)]
++#[serde(rename_all = "camelCase")]
++pub struct CommentPage {
++	pub comments: Vec<Item>,
++	pub has_more: bool,
++	pub website: Option<String>,
++}
++
++// None means the caller should handle this as an ordinary page description.
++pub fn handle(
++	page: &Page,
++	fetch: impl FnOnce(Query) -> Result<CommentPage>,
++) -> Option<Result<String>> {
++	let PageContent::Text(text) = &page.content else {
++		return None;
++	};
++	let json = text.strip_prefix("aidoku.mangaComments.v1\n")?;
++	Some(
++		serde_json::from_str::<Query>(json)
++			.map_err(|_| error!("Invalid comment request"))
++			.and_then(fetch)
++			.and_then(|result| {
++				serde_json::to_string(&result).map_err(|_| error!("Could not encode comments"))
++			}),
++	)
++}
+diff --git a/sources/zh.copymanga/src/comments.rs b/sources/zh.copymanga/src/comments.rs
+new file mode 100644
+index 00000000..989aae00
+--- /dev/null
++++ b/sources/zh.copymanga/src/comments.rs
+@@ -0,0 +1,93 @@
++use crate::{
++	Copymanga,
++	aidoku_comments::{self, CommentPage, Item, Query},
++	favorites::resolve_comic_uuid,
++};
++use aidoku::{
++	Page, PageDescriptionProvider, Result,
++	alloc::{String, Vec, string::ToString as _},
++	imports::net::Request,
++	prelude::*,
++	serde::Deserialize,
++};
++
++#[derive(Deserialize)]
++struct Response {
++	code: u32,
++	results: Results,
++}
++
++#[derive(Deserialize)]
++struct Results {
++	list: Vec<Comment>,
++	total: u32,
++	offset: u32,
++	limit: u32,
++}
++
++#[derive(Deserialize)]
++struct Comment {
++	id: u64,
++	user_name: String,
++	create_at: String,
++	comment: String,
++	count: u32,
++	parent_user_name: Option<String>,
++}
++
++impl PageDescriptionProvider for Copymanga {
++	fn get_page_description(&self, page: Page) -> Result<String> {
++		aidoku_comments::handle(&page, get_manga_comments)
++			.unwrap_or_else(|| Err(error!("No page description")))
++	}
++}
++
++fn get_manga_comments(query: Query) -> Result<CommentPage> {
++	const LIMIT: u32 = 20;
++	let offset = query
++		.page
++		.checked_sub(1)
++		.and_then(|n| n.checked_mul(LIMIT))
++		.ok_or_else(|| error!("Invalid page"))?;
++	let reply = match query.parent_id {
++		Some(id) => format!(
++			"&reply_id={}",
++			id.parse::<u64>().map_err(|_| error!("Invalid reply id"))?
++		),
++		None => String::new(),
++	};
++	let id = resolve_comic_uuid(&query.manga_key)?;
++	let id = uuid::Uuid::parse_str(&id).map_err(|_| error!("Invalid comic id"))?;
++	let url = format!(
++		"https://api.copy5000.com/api/v3/comments?comic_id={id}&limit={LIMIT}&offset={offset}{reply}"
++	);
++	let response = Request::get(url)?
++		.header("Accept", "application/json")
++		.json_owned::<Response>()?;
++	let results = response.results;
++	if response.code != 200 || results.offset != offset || results.limit != LIMIT {
++		bail!("Invalid comment response");
++	}
++	let comments = results
++		.list
++		.into_iter()
++		.map(|item| Item {
++			id: item.id.to_string(),
++			author: item.user_name,
++			date: Some(item.create_at),
++			text: match item.parent_user_name {
++				Some(name) => format!("@{name} {}", item.comment),
++				None => item.comment,
++			},
++			reply_count: item.count,
++			concealed: false,
++		})
++		.collect();
++	Ok(CommentPage {
++		comments,
++		has_more: offset.saturating_add(LIMIT) < results.total,
++		website: Some(format!(
++			"https://www.copy5000.com/h5/commentList?comicId={id}"
++		)),
++	})
++}

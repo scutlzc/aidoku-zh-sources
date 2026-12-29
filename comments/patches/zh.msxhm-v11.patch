@@ -1,0 +1,365 @@
+diff --git a/sources/zh.msxhm/res/source.json b/sources/zh.msxhm/res/source.json
+index 91ad4db..67f0772 100644
+--- a/sources/zh.msxhm/res/source.json
++++ b/sources/zh.msxhm/res/source.json
+@@ -2,7 +2,7 @@
+ 	"info": {
+ 		"id": "zh.msxhm",
+ 		"name": "漫小肆韓漫",
+-		"version": 10,
++		"version": 11,
+ 		"urls": [
+ 			"https://www.jjmhw9.top",
+ 			"https://www.jjmhw8.top",
+@@ -47,7 +47,11 @@
+ 		},
+ 		{
+ 			"id": "rank_hot",
+-			"name": "人氣榜"
++			"name": "人氣總榜"
++		},
++		{
++			"id": "rank_month",
++			"name": "月榜"
+ 		},
+ 		{
+ 			"id": "rank_end",
+diff --git a/sources/zh.msxhm/src/helper.rs b/sources/zh.msxhm/src/helper.rs
+index de334c4..3a6e69a 100644
+--- a/sources/zh.msxhm/src/helper.rs
++++ b/sources/zh.msxhm/src/helper.rs
+@@ -21,13 +21,21 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
+ /// and every mirror also serves that path itself.
+ const UPLOAD_PATH: &str = "/static/upload/";
+ 
+-/// The rank page's four boards: listing id and the heading the site gives the board.
+-pub const RANKS: [(&str, &str); 4] = [
+-	("rank_new", "新书榜"),
+-	("rank_hot", "人气榜"),
+-	("rank_end", "完结榜"),
+-	("rank_rec", "推荐榜"),
+-];
++// The phone rank page includes all recommendations (30 vs. 14 on desktop).
++const RANK_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Mobile/15E148 Safari/604.1";
++
++/// Match the site's headings, not its column order. Keep the original popularity
++/// listing id for the all-time click ranking, including mirrors with older names.
++pub fn rank_headings(id: &str) -> Option<&'static [&'static str]> {
++	Some(match id {
++		"rank_new" => &["新书榜", "新書榜"],
++		"rank_hot" => &["总榜", "總榜", "人气榜", "人氣榜", "点击榜", "點擊榜"],
++		"rank_month" => &["月榜", "月排行", "本月人气", "本月人氣"],
++		"rank_end" => &["完结榜", "完結榜"],
++		"rank_rec" => &["推荐", "推薦", "推荐榜", "推薦榜"],
++		_ => return None,
++	})
++}
+ 
+ /// Resolve the base URL, most specific source first: the `customBaseUrl` text setting,
+ /// then the domain the app's `allowsBaseUrlSelect` picker wrote to `url`, then the
+@@ -59,7 +67,12 @@ pub fn normalize_base_url(value: &str) -> Option<String> {
+ 
+ /// Kept apart from `fetch_html` so the home can send its rows together.
+ pub fn request(url: &str) -> Result<Request> {
+-	Ok(Request::get(url)?.header("User-Agent", USER_AGENT))
++	let agent = if url.ends_with("/rank") {
++		RANK_AGENT
++	} else {
++		USER_AGENT
++	};
++	Ok(Request::get(url)?.header("User-Agent", agent))
+ }
+ 
+ /// A non-2xx answer is an error, so an error page is never read as an empty list.
+@@ -100,7 +113,7 @@ pub fn listing_url(base: &str, id: &str, page: i32) -> Option<String> {
+ 		"latest" => format!("/booklist?page={page}"),
+ 		"ongoing" => format!("/booklist?end=0&page={page}"),
+ 		"completed" => format!("/booklist?end=1&page={page}"),
+-		_ if RANKS.iter().any(|(rank, _)| *rank == id) => {
++		_ if rank_headings(id).is_some() => {
+ 			if page > 1 {
+ 				return None;
+ 			}
+@@ -179,16 +192,22 @@ fn background_image(style: &str) -> Option<&str> {
+ 	(!url.is_empty()).then_some(url)
+ }
+ 
+-/// Works from links that carry a `title`, paired with the covers drawn as
+-/// `background-image`. A cover belongs to the work whose id is in its path, since the
++/// Pair titled links with CSS or lazy-loaded covers using the book id, since the
+ /// rank boards draw a cover apart from the work's link.
+ fn collect(links: Option<ElementList>, covers: Option<ElementList>, base: &str) -> Vec<Manga> {
+ 	let covers: Vec<(String, String)> = covers
+ 		.into_iter()
+ 		.flatten()
+ 		.filter_map(|el: Element| {
+-			let style = el.attr("style")?;
+-			let url = background_image(&style)?;
++			let image = el
++				.attr("data-original")
++				.filter(|url| !url.is_empty())
++				.or_else(|| {
++					el.attr("style")
++						.and_then(|style| background_image(&style).map(String::from))
++				})
++				.or_else(|| el.attr("src"))?;
++			let url = image.as_str();
+ 			Some((id_after(url, "book")?, rehost(url, base)))
+ 		})
+ 		.collect();
+@@ -238,23 +257,42 @@ pub fn parse_manga_list(html: &Document, base: &str) -> MangaPageResult {
+ 	}
+ }
+ 
+-/// One board of the rank page, found by its heading. A page without that board is an
+-/// error rather than an empty board: the site renamed it or answered another page.
+-pub fn parse_rank(html: &Document, heading: &str, base: &str) -> Result<MangaPageResult> {
+-	let board = html
+-		.select("ul.top-cat > li")
+-		.and_then(|boards: ElementList| {
+-			boards.into_iter().find(|li: &Element| {
+-				li.select_first("div.title")
+-					.map(|t: Element| text_of(&t))
+-					.as_deref() == Some(heading)
+-			})
+-		});
++/// On phones each tab names its list in btnClick(this,'#rankList_N').
++/// Resolve that reference without assuming a particular tab order or executing script.
++fn mobile_board(html: &Document, headings: &[&str]) -> Option<Element> {
++	let tab = html
++		.select(".rank-selector-item")?
++		.find(|tab| headings.contains(&text_of(tab).as_str()))?;
++	let action = tab.attr("onclick")?;
++	let (_, tail) = action.split_once("#rankList_")?;
++	let number: String = tail.chars().take_while(char::is_ascii_digit).collect();
++	if number.is_empty() {
++		return None;
++	}
++	html.select_first(format!("ul#rankList_{number}"))
++}
++
++/// Some mirrors serve the desktop template even for phone requests.
++pub fn parse_rank(html: &Document, headings: &[&str], base: &str) -> Result<MangaPageResult> {
++	let board = mobile_board(html, headings).or_else(|| {
++		html.select("ul.top-cat > li")?.find(|li| {
++			li.select_first("div.title")
++				.is_some_and(|title| headings.contains(&text_of(&title).as_str()))
++		})
++	});
+ 	let Some(board) = board else {
+-		bail!("[msxhm] no rank board {heading}");
++		bail!("[msxhm] no rank board {}", headings[0]);
+ 	};
++	let entries = collect(
++		board.select("a[title]"),
++		board.select(".mh-cover, img"),
++		base,
++	);
++	if entries.is_empty() {
++		bail!("[msxhm] empty rank board {}", headings[0]);
++	}
+ 	Ok(MangaPageResult {
+-		entries: collect(board.select("a[title]"), board.select(".mh-cover"), base),
++		entries,
+ 		has_next_page: false,
+ 	})
+ }
+@@ -512,6 +550,54 @@ mod test {
+ 
+ 	const MIRROR: &str = "https://www.mxs13.cc";
+ 
++	#[aidoku_test]
++	fn mobile_tabs_follow_their_target() {
++		let html = doc(r##"
++			<a class="rank-selector-item" onclick="btnClick(this,'#rankList_7')"> 推薦 </a>
++			<a class="rank-selector-item" onclick="btnClick(this,'#rankList_1')">月榜</a>
++			<ul id="rankList_1"><a href="/book/42" title="月"><li></li></a></ul>
++			<ul id="rankList_7">
++				<a title="甲" href="/book/8"><li><img data-original="https://old/static/upload/book/8/cover.jpg"></li></a>
++				<a title="甲" href="/book/8"></a>
++				<a title="乙" href="/book/3"></a>
++			</ul>"##);
++		let rec = parse_rank(&html, rank_headings("rank_rec").unwrap(), MIRROR).unwrap();
++		assert!(!rec.has_next_page);
++		assert_eq!(rec.entries.len(), 2);
++		assert_eq!(rec.entries[0].key, "8");
++		assert_eq!(rec.entries[1].key, "3");
++		assert_eq!(
++			rec.entries[0].cover.as_deref(),
++			Some("https://www.mxs13.cc/static/upload/book/8/cover.jpg")
++		);
++		let month = parse_rank(&html, rank_headings("rank_month").unwrap(), MIRROR).unwrap();
++		assert_eq!(month.entries[0].key, "42");
++		assert!(parse_rank(&html, rank_headings("rank_hot").unwrap(), MIRROR).is_err());
++	}
++
++	#[aidoku_test]
++	fn desktop_rank_headings_and_empty_board() {
++		for (id, heading) in [
++			("rank_new", "新书榜"),
++			("rank_hot", "总榜"),
++			("rank_hot", "人气榜"),
++			("rank_month", "月榜"),
++			("rank_end", "完结榜"),
++			("rank_rec", "推荐"),
++			("rank_rec", "推荐榜"),
++		] {
++			let html = doc(&format!(
++				r#"<ul class="top-cat"><li><div class="title"> {heading}</div>
++				<a title="甲" href="/book/20"></a></li></ul>"#
++			));
++			let board = parse_rank(&html, rank_headings(id).unwrap(), MIRROR).unwrap();
++			assert_eq!(board.entries[0].key, "20");
++			assert_eq!(listing_url(MIRROR, id, 2), None);
++		}
++		let html = doc(r#"<ul class="top-cat"><li><div class="title">总榜</div></li></ul>"#);
++		assert!(parse_rank(&html, rank_headings("rank_hot").unwrap(), MIRROR).is_err());
++	}
++
+ 	#[aidoku_test]
+ 	fn builds_addresses() {
+ 		assert_eq!(
+diff --git a/sources/zh.msxhm/src/lib.rs b/sources/zh.msxhm/src/lib.rs
+index 21b32d1..35d2335 100644
+--- a/sources/zh.msxhm/src/lib.rs
++++ b/sources/zh.msxhm/src/lib.rs
+@@ -15,10 +15,11 @@ use helper::*;
+ 
+ /// The home page's rows: heading and the listing behind it. The names must match
+ /// `res/source.json`; the streamed components are matched to the skeleton by title.
+-const HOME_ROWS: [(&str, &str); 5] = [
++const HOME_ROWS: [(&str, &str); 6] = [
+ 	("最近更新", "update"),
+-	("人氣榜", "rank_hot"),
+ 	("新書榜", "rank_new"),
++	("人氣總榜", "rank_hot"),
++	("月榜", "rank_month"),
+ 	("完結榜", "rank_end"),
+ 	("推薦榜", "rank_rec"),
+ ];
+@@ -33,13 +34,6 @@ fn empty_page() -> MangaPageResult {
+ 	}
+ }
+ 
+-fn rank_heading(id: &str) -> Option<&'static str> {
+-	RANKS
+-		.iter()
+-		.find(|(rank, _)| *rank == id)
+-		.map(|(_, heading)| *heading)
+-}
+-
+ struct MsxhmSource;
+ 
+ impl Source for MsxhmSource {
+@@ -135,14 +129,14 @@ impl ListingProvider for MsxhmSource {
+ 		let base = base_url();
+ 		let Some(url) = listing_url(&base, &listing.id, page) else {
+ 			// Past the rank boards' single page.
+-			if rank_heading(&listing.id).is_some() {
++			if rank_headings(&listing.id).is_some() {
+ 				return Ok(empty_page());
+ 			}
+ 			bail!("Unknown listing: {}", listing.id);
+ 		};
+ 		let html = fetch_html(&url)?;
+-		Ok(match rank_heading(&listing.id) {
+-			Some(heading) => parse_rank(&html, heading, &base)?,
++		Ok(match rank_headings(&listing.id) {
++			Some(headings) => parse_rank(&html, headings, &base)?,
+ 			None => parse_manga_list(&html, &base),
+ 		})
+ 	}
+@@ -153,21 +147,25 @@ impl Home for MsxhmSource {
+ 		// Send an empty skeleton first so the home screen lays out immediately.
+ 		let components: Vec<HomeComponent> = HOME_ROWS
+ 			.iter()
+-			.map(|(title, _)| HomeComponent {
++			.map(|(title, id)| HomeComponent {
+ 				title: Some(String::from(*title)),
+ 				subtitle: None,
+-				value: HomeComponentValue::empty_scroller(),
++				value: if rank_headings(id).is_some() {
++					HomeComponentValue::empty_manga_list()
++				} else {
++					HomeComponentValue::empty_scroller()
++				},
+ 			})
+ 			.collect();
+ 		send_partial_result(&HomePartialResult::Layout(HomeLayout { components }));
+ 
+ 		let base = base_url();
+-		// The four boards share one page, so it is fetched once; every other row needs its own.
++		// All boards share one page, so it is fetched once; every other row needs its own.
+ 		let fetches = core::iter::once("rank_hot").chain(
+ 			HOME_ROWS
+ 				.iter()
+ 				.map(|(_, id)| *id)
+-				.filter(|id| rank_heading(id).is_none()),
++				.filter(|id| rank_headings(id).is_none()),
+ 		);
+ 
+ 		// Rows go out in parallel so the home screen, and the covers queued behind this call,
+@@ -205,11 +203,12 @@ impl Home for MsxhmSource {
+ 				pages.push((id, html));
+ 			}
+ 		}
++		let mut components = Vec::new();
+ 		for (title, id) in HOME_ROWS {
+-			// A row that fails stays empty; the others still load.
+-			let entries = match rank_heading(id) {
+-				Some(heading) => match &rank {
+-					Some(html) => match parse_rank(html, heading, &base) {
++			// Omit unavailable boards from the final layout so they do not spin forever.
++			let entries = match rank_headings(id) {
++				Some(headings) => match &rank {
++					Some(html) => match parse_rank(html, headings, &base) {
+ 						Ok(board) => board.entries,
+ 						Err(_) => continue,
+ 					},
+@@ -227,21 +226,35 @@ impl Home for MsxhmSource {
+ 			if entries.is_empty() {
+ 				continue;
+ 			}
+-			send_partial_result(&HomePartialResult::Component(HomeComponent {
++			let listing = Some(Listing {
++				id: String::from(id),
++				name: String::from(title),
++				..Default::default()
++			});
++			let entries = entries.into_iter().map(Link::from).collect();
++			let value = if rank_headings(id).is_some() {
++				HomeComponentValue::MangaList {
++					ranking: true,
++					page_size: Some(3),
++					entries,
++					listing,
++				}
++			} else {
++				HomeComponentValue::Scroller { entries, listing }
++			};
++			let component = HomeComponent {
+ 				title: Some(String::from(title)),
+ 				subtitle: None,
+-				value: HomeComponentValue::Scroller {
+-					entries: entries.into_iter().map(Link::from).collect(),
+-					listing: Some(Listing {
+-						id: String::from(id),
+-						name: String::from(title),
+-						..Default::default()
+-					}),
+-				},
+-			}));
++				value,
++			};
++			send_partial_result(&HomePartialResult::Component(component.clone()));
++			components.push(component);
+ 		}
+ 
+-		Ok(HomeLayout::default())
++		if components.is_empty() {
++			bail!("[msxhm] no home sections available");
++		}
++		Ok(HomeLayout { components })
+ 	}
+ }
+ 

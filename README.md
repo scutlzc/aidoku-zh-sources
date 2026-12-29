@@ -4,6 +4,10 @@ Aidoku 中文图源
 
 > 本仓库已迁移至 Aidoku 0.7 的新图源格式（WASM + aidoku-rs `Source` trait），需要 Aidoku 0.7 或更高版本。
 
+## 可选评论区
+
+使用支持评论扩展的客户端时，可[添加评论源订阅](https://aidoku.app/add-source-list/?url=https://raw.githubusercontent.com/scutlzc/aidoku-zh-sources/main/comments/index.min.json)，然后检查图源更新。[支持范围与构建方法](comments/README.md)
+
 ## 如何使用
 
 点击 [这里](https://aidoku.app/add-source-list/?url=https://raw.githubusercontent.com/scutlzc/aidoku-zh-sources/main/public/index.json) 将图源添加到 Aidoku 中。

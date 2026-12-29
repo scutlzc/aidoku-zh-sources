@@ -1,0 +1,684 @@
+diff --git a/sources/zh.wnacg/res/source.json b/sources/zh.wnacg/res/source.json
+index dabe0a7..ea9ace3 100644
+--- a/sources/zh.wnacg/res/source.json
++++ b/sources/zh.wnacg/res/source.json
+@@ -1,56 +1,72 @@
+-{
+-	"info": {
+-		"id": "zh.wnacg",
+-		"name": "紳士漫畫",
+-		"version": 6,
+-		"urls": [
+-			"https://www.wn001.cfd",
+-			"https://www.wn002.cfd",
+-			"https://www.wnacg.com",
+-			"https://www.wnacg.site",
+-			"https://www.wnacg.buzz",
+-			"https://www.wnacg.ru",
+-			"https://www.wn07.ru"
+-		],
+-		"contentRating": 2,
+-		"languages": ["zh"],
+-		"minAppVersion": "0.7.1"
+-	},
+-	"listings": [
+-		{
+-			"id": "update",
+-			"name": "更新"
+-		},
+-		{
+-			"id": "dayup",
+-			"name": "日排行"
+-		},
+-		{
+-			"id": "weekup",
+-			"name": "周排行"
+-		},
+-		{
+-			"id": "monthup",
+-			"name": "月排行"
+-		},
+-		{
+-			"id": "doujinshi",
+-			"name": "同人志"
+-		},
+-		{
+-			"id": "single-volume",
+-			"name": "单行本"
+-		},
+-		{
+-			"id": "magazine",
+-			"name": "杂志&短篇"
+-		}
+-	],
+-	"config": {
+-		"allowsBaseUrlSelect": true,
+-		"hidesFiltersWhileSearching": true,
+-		"supportsTagSearch": true,
+-		"supportsAuthorSearch": true,
+-		"supportsArtistSearch": true
+-	}
+-}
++{
++	"info": {
++		"id": "zh.wnacg",
++		"name": "紳士漫畫",
++		"version": 7,
++		"urls": [
++			"https://www.wn001.cfd",
++			"https://www.wn002.cfd",
++			"https://www.wnacg.com",
++			"https://www.wnacg.site",
++			"https://www.wnacg.buzz",
++			"https://www.wnacg.ru",
++			"https://www.wn07.ru"
++		],
++		"contentRating": 2,
++		"languages": ["zh"],
++		"minAppVersion": "0.7.1"
++	},
++	"listings": [
++		{
++			"id": "update",
++			"name": "更新"
++		},
++		{
++			"id": "dayup",
++			"name": "日榜"
++		},
++		{
++			"id": "weekup",
++			"name": "周榜"
++		},
++		{
++			"id": "monthup",
++			"name": "月榜"
++		},
++		{
++			"id": "doujinshi",
++			"name": "同人志"
++		},
++		{
++			"id": "single-volume",
++			"name": "单行本"
++		},
++		{
++			"id": "magazine",
++			"name": "杂志&短篇"
++		},
++		{
++			"id": "cg",
++			"name": "CG图集"
++		},
++		{
++			"id": "ai",
++			"name": "AI图集"
++		},
++		{
++			"id": "3d",
++			"name": "3D漫画"
++		},
++		{
++			"id": "cosplay",
++			"name": "Cosplay"
++		}
++	],
++	"config": {
++		"allowsBaseUrlSelect": true,
++		"hidesFiltersWhileSearching": true,
++		"supportsTagSearch": true,
++		"supportsAuthorSearch": true,
++		"supportsArtistSearch": true
++	}
++}
+diff --git a/sources/zh.wnacg/src/home.rs b/sources/zh.wnacg/src/home.rs
+index d86e274..36a0849 100644
+--- a/sources/zh.wnacg/src/home.rs
++++ b/sources/zh.wnacg/src/home.rs
+@@ -1,247 +1,156 @@
+-use crate::{Wnacg, create_request, html::MangaPage as _};
++use crate::{Wnacg, auth, create_request, html::MangaPage as _};
+ use aidoku::{
+-	Home, HomeComponent, HomeLayout, HomePartialResult, Listing, ListingKind, Manga, Result,
+-	alloc::{Vec, vec},
+-	error,
+-	imports::{
+-		net::{Request, RequestError, Response},
+-		std::send_partial_result,
+-	},
++	DynamicListings, Home, HomeComponent, HomeComponentValue, HomeLayout, HomePartialResult,
++	Listing, ListingProvider, Manga, MangaPageResult, Result,
++	alloc::{String, Vec},
++	imports::{net::Request, std::send_partial_result},
++	prelude::*,
+ };
+ 
+-fn send_component(component: HomeComponent) {
+-	send_partial_result(&HomePartialResult::Component(component));
++enum Feed {
++	Rank(&'static str),
++	Latest,
++	Category(u8),
+ }
+ 
+-impl Home for Wnacg {
+-	fn get_home(&self) -> Result<HomeLayout> {
+-		// The korean category returns 404 without a login cookie, which would leave
+-		// an empty titled row, so it is only added to the skeleton when logged in.
+-		// The layout reloads with the login refreshes, so the row comes back then.
+-		let logged_in = crate::auth::is_logged_in();
+-		let mut components = vec![
+-			HomeComponent {
+-				title: Some("日排行".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::empty_big_scroller(),
+-			},
+-			HomeComponent {
+-				title: Some("周排行".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::empty_manga_list(),
+-			},
+-			HomeComponent {
+-				title: Some("月排行".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::empty_manga_list(),
+-			},
+-			HomeComponent {
+-				title: Some("最近更新".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::empty_scroller(),
+-			},
+-			HomeComponent {
+-				title: Some("同人志".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::empty_scroller(),
+-			},
+-			HomeComponent {
+-				title: Some("单行本".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::empty_scroller(),
+-			},
+-			HomeComponent {
+-				title: Some("杂志&短篇".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::empty_scroller(),
+-			},
+-		];
+-		if logged_in {
+-			components.push(HomeComponent {
+-				title: Some("韩漫".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::empty_scroller(),
+-			});
+-		}
++struct Section {
++	id: &'static str,
++	title: &'static str,
++	feed: Feed,
++}
+ 
+-		// send basic home layout
+-		send_partial_result(&HomePartialResult::Layout(HomeLayout { components }));
++use Feed::{Category, Latest, Rank};
+ 
+-		let responses: [core::result::Result<Response, RequestError>; 8] = Request::send_all([
+-			// daily ranking
+-			create_request("/albums-favorite_ranking-page-1-type-day")?,
+-			// weekly ranking
+-			create_request("/albums-favorite_ranking-page-1-type-week")?,
+-			// monthly ranking
+-			create_request("/albums-favorite_ranking-page-1-type-month")?,
+-			// latest updates
+-			create_request("/albums-index-page-1.html")?,
+-			// doujinshi (同人志)
+-			create_request("/albums-index-page-1-cate-5.html")?,
+-			// single volume (单行本)
+-			create_request("/albums-index-page-1-cate-6.html")?,
+-			// magazine & short stories (杂志&短篇)
+-			create_request("/albums-index-page-1-cate-7.html")?,
+-			// korean manhwa (韩漫)
+-			create_request("/albums-index-page-1-cate-19.html")?,
+-		])
+-		.try_into()
+-		.map_err(|_| error!("Failed to convert requests vec to array"))?;
+-		let results: [Result<Vec<Manga>>; 8] = responses
+-			.map(|res| res?.get_html()?.manga_page_result())
+-			.map(|res| Ok(res?.entries));
++const RANKINGS: &[Section] = &[
++	Section::new("dayup", "日榜", Rank("day")),
++	Section::new("weekup", "周榜", Rank("week")),
++	Section::new("monthup", "月榜", Rank("month")),
++];
+ 
+-		let [
+-			daily,
+-			weekly,
+-			monthly,
+-			latest,
+-			doujinshi,
+-			single_volume,
+-			magazine,
+-			korean,
+-		] = results;
++const PUBLIC: &[Section] = &[
++	Section::new("update", "最近更新", Latest),
++	Section::new("doujinshi", "同人志", Category(5)),
++	Section::new("single-volume", "单行本", Category(6)),
++	Section::new("magazine", "杂志&短篇", Category(7)),
++	Section::new("cg", "CG图集", Category(2)),
++	Section::new("ai", "AI图集", Category(37)),
++	Section::new("3d", "3D漫画", Category(22)),
++	Section::new("cosplay", "Cosplay", Category(3)),
++];
+ 
+-		if let Ok(daily) = daily
+-			&& !daily.is_empty()
+-		{
+-			send_component(HomeComponent {
+-				title: Some("日排行".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::BigScroller {
+-					entries: daily,
+-					auto_scroll_interval: Some(8.0),
+-				},
+-			});
+-		}
++const MEMBERS: &[Section] = &[
++	Section::new("korean", "韩漫", Category(19)),
++	Section::new("korean-series", "韩漫合集", Category(38)),
++];
+ 
+-		if let Ok(weekly) = weekly
+-			&& !weekly.is_empty()
+-		{
+-			send_component(HomeComponent {
+-				title: Some("周排行".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::MangaList {
+-					ranking: true,
+-					page_size: Some(3),
+-					entries: weekly.into_iter().map(|manga| manga.into()).collect(),
+-					listing: Some(Listing {
+-						id: "weekup".into(),
+-						name: "周排行".into(),
+-						kind: ListingKind::Default,
+-					}),
+-				},
+-			});
+-		}
++fn member_sections() -> &'static [Section] {
++	if auth::is_logged_in() { MEMBERS } else { &[] }
++}
+ 
+-		if let Ok(monthly) = monthly
+-			&& !monthly.is_empty()
+-		{
+-			send_component(HomeComponent {
+-				title: Some("月排行".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::MangaList {
+-					ranking: true,
+-					page_size: Some(3),
+-					entries: monthly.into_iter().map(|manga| manga.into()).collect(),
+-					listing: Some(Listing {
+-						id: "monthup".into(),
+-						name: "月排行".into(),
+-						kind: ListingKind::Default,
+-					}),
+-				},
+-			});
+-		}
++impl Section {
++	const fn new(id: &'static str, title: &'static str, feed: Feed) -> Self {
++		Self { id, title, feed }
++	}
+ 
+-		if let Ok(latest) = latest
+-			&& !latest.is_empty()
+-		{
+-			send_component(HomeComponent {
+-				title: Some("最近更新".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::Scroller {
+-					entries: latest.into_iter().map(|manga| manga.into()).collect(),
+-					listing: Some(Listing {
+-						id: "update".into(),
+-						name: "最近更新".into(),
+-						kind: ListingKind::Default,
+-					}),
+-				},
+-			});
++	fn path(&self, page: i32) -> String {
++		match self.feed {
++			Rank(period) => format!("/albums-favorite_ranking-page-{page}-type-{period}"),
++			Latest => format!("/albums-index-page-{page}.html"),
++			Category(id) => format!("/albums-index-page-{page}-cate-{id}.html"),
+ 		}
++	}
+ 
+-		if let Ok(doujinshi) = doujinshi
+-			&& !doujinshi.is_empty()
+-		{
+-			send_component(HomeComponent {
+-				title: Some("同人志".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::Scroller {
+-					entries: doujinshi.into_iter().map(|manga| manga.into()).collect(),
+-					listing: Some(Listing {
+-						id: "doujinshi".into(),
+-						name: "同人志".into(),
+-						kind: ListingKind::Default,
+-					}),
+-				},
+-			});
++	fn listing(&self) -> Listing {
++		Listing {
++			id: self.id.into(),
++			name: self.title.into(),
++			..Default::default()
+ 		}
++	}
+ 
+-		if let Ok(single_volume) = single_volume
+-			&& !single_volume.is_empty()
+-		{
+-			send_component(HomeComponent {
+-				title: Some("单行本".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::Scroller {
+-					entries: single_volume
+-						.into_iter()
+-						.map(|manga| manga.into())
+-						.collect(),
+-					listing: Some(Listing {
+-						id: "single-volume".into(),
+-						name: "单行本".into(),
+-						kind: ListingKind::Default,
+-					}),
+-				},
+-			});
++	fn component(&self, entries: Vec<Manga>) -> HomeComponent {
++		let value = match self.feed {
++			Rank("day") => HomeComponentValue::BigScroller {
++				entries,
++				auto_scroll_interval: Some(8.0),
++			},
++			Rank(_) => HomeComponentValue::MangaList {
++				ranking: true,
++				page_size: Some(3),
++				entries: entries.into_iter().map(Into::into).collect(),
++				listing: Some(self.listing()),
++			},
++			_ => HomeComponentValue::Scroller {
++				entries: entries.into_iter().map(Into::into).collect(),
++				listing: Some(self.listing()),
++			},
++		};
++		HomeComponent {
++			title: Some(self.title.into()),
++			subtitle: None,
++			value,
+ 		}
++	}
++}
+ 
+-		if let Ok(magazine) = magazine
+-			&& !magazine.is_empty()
+-		{
+-			send_component(HomeComponent {
+-				title: Some("杂志&短篇".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::Scroller {
+-					entries: magazine.into_iter().map(|manga| manga.into()).collect(),
+-					listing: Some(Listing {
+-						id: "magazine".into(),
+-						name: "杂志&短篇".into(),
+-						kind: ListingKind::Default,
+-					}),
+-				},
+-			});
+-		}
++impl ListingProvider for Wnacg {
++	fn get_manga_list(&self, listing: Listing, page: i32) -> Result<MangaPageResult> {
++		let section = RANKINGS
++			.iter()
++			.chain(PUBLIC)
++			.chain(member_sections())
++			.find(|s| s.id == listing.id)
++			.ok_or_else(|| error!("Invalid listing"))?;
++		create_request(&section.path(page))?
++			.html()?
++			.manga_page_result()
++	}
++}
+ 
+-		if logged_in
+-			&& let Ok(korean) = korean
+-			&& !korean.is_empty()
++impl DynamicListings for Wnacg {
++	fn get_dynamic_listings(&self) -> Result<Vec<Listing>> {
++		Ok(member_sections().iter().map(Section::listing).collect())
++	}
++}
++
++// Keep site order even if an individual section times out or has no results.
++fn load_sections<'a>(
++	sections: impl Iterator<Item = &'a Section> + Clone,
++) -> Result<Vec<HomeComponent>> {
++	let requests = sections
++		.clone()
++		.map(|s| create_request(&s.path(1)))
++		.collect::<Result<Vec<_>>>()?;
++	let mut components = Vec::new();
++	for (section, response) in sections.zip(Request::send_all(requests)) {
++		if let Ok(response) = response
++			&& (200..300).contains(&response.status_code())
++			&& let Ok(html) = response.get_html()
++			&& let Ok(page) = html.manga_page_result()
++			&& !page.entries.is_empty()
+ 		{
+-			send_component(HomeComponent {
+-				title: Some("韩漫".into()),
+-				subtitle: None,
+-				value: aidoku::HomeComponentValue::Scroller {
+-					entries: korean.into_iter().map(|manga| manga.into()).collect(),
+-					listing: Some(Listing {
+-						id: "korean".into(),
+-						name: "韩漫".into(),
+-						kind: ListingKind::Default,
+-					}),
+-				},
+-			});
++			components.push(section.component(page.entries));
+ 		}
++	}
++	Ok(components)
++}
+ 
+-		Ok(HomeLayout::default())
++impl Home for Wnacg {
++	fn get_home(&self) -> Result<HomeLayout> {
++		// Render the rankings before waiting for the category pages.
++		let mut components = load_sections(RANKINGS.iter())?;
++		let categories = PUBLIC.iter().chain(member_sections());
++		if !components.is_empty() {
++			let mut preview = components.clone();
++			preview.extend(categories.clone().map(|s| s.component(Vec::new())));
++			send_partial_result(&HomePartialResult::Layout(HomeLayout {
++				components: preview,
++			}));
++		}
++		components.extend(load_sections(categories)?);
++		if components.is_empty() {
++			bail!("暂时无法加载主页，请重试或切换站点。");
++		}
++		Ok(HomeLayout { components })
+ 	}
+ }
+diff --git a/sources/zh.wnacg/src/html/mod.rs b/sources/zh.wnacg/src/html/mod.rs
+index 779606a..8a729ae 100644
+--- a/sources/zh.wnacg/src/html/mod.rs
++++ b/sources/zh.wnacg/src/html/mod.rs
+@@ -1,6 +1,6 @@
+ use crate::net::Url;
+ use aidoku::{
+-	Manga, MangaPageResult, MangaStatus, Result, Viewer,
++	ContentRating, Manga, MangaPageResult, MangaStatus, Result, Viewer,
+ 	alloc::{String, Vec, string::ToString as _},
+ 	error,
+ 	imports::{
+@@ -98,6 +98,58 @@ fn split_circle_and_artist(group: &str) -> (Vec<String>, Vec<String>) {
+ 	)
+ }
+ 
++// List pages only expose release markers in the title, not full detail tags.
++fn release_tags(title: &str) -> Vec<String> {
++	let mut tags = Vec::new();
++	for group in title.split('[').skip(1) {
++		if let Some((marker, _)) = group.split_once(']') {
++			let marker = marker.trim();
++			if RELEASE_MARKERS.contains(&marker) && !tags.iter().any(|tag| tag == marker) {
++				tags.push(String::from(marker));
++			}
++		}
++	}
++	tags
++}
++
++fn card_description(item: &Element) -> Option<String> {
++	let mut lines = Vec::new();
++	// Ranking pages put the favourite count next to a separate rank badge.
++	if let Some(badges) = item.select(".pic_box > div") {
++		for badge in badges {
++			if let Some(text) = badge.text()
++				&& let Some(count) = text.trim().strip_prefix('❤')
++			{
++				let count = count.trim_start_matches('\u{fe0f}').trim();
++				if !count.is_empty() {
++					lines.push(format!("收藏：{count}"));
++					break;
++				}
++			}
++		}
++	}
++	if let Some(info) = item
++		.select_first(".info>.info_col")
++		.and_then(|el| el.text())
++	{
++		for part in info
++			.split(['，', ','])
++			.map(str::trim)
++			.filter(|s| !s.is_empty())
++		{
++			if let Some(count) = part
++				.strip_suffix("張圖片")
++				.or_else(|| part.strip_suffix("張照片"))
++			{
++				lines.push(format!("页数：{}P", count.trim()));
++			} else {
++				lines.push(part.trim_start_matches("創建於").trim().to_string());
++			}
++		}
++	}
++	(!lines.is_empty()).then(|| lines.join("  \n"))
++}
++
+ impl MangaPage for Document {
+ 	fn manga_page_result(&self) -> Result<MangaPageResult> {
+ 		let entries: Vec<Manga> = self
+@@ -120,21 +172,17 @@ impl MangaPage for Document {
+ 					.trim()
+ 					.to_string();
+ 
+-				let description = item
+-					.select_first(".info>.info_col")?
+-					.text()?
+-					.replace("創建於", "")
+-					.replace("張照片", "P")
+-					.replace(", ", "  \n")
+-					.replace("， ", "  \n")
+-					.trim()
+-					.to_string();
+-
++				let (artists, authors) = parse_authors(&title);
++				let tags = release_tags(&title);
+ 				Some(Manga {
+ 					key: id,
+ 					cover: Some(cover),
+ 					title,
+-					description: Some(description),
++					artists: (!artists.is_empty()).then_some(artists),
++					authors: (!authors.is_empty()).then_some(authors),
++					description: card_description(&item),
++					tags: (!tags.is_empty()).then_some(tags),
++					content_rating: ContentRating::NSFW,
+ 					..Default::default()
+ 				})
+ 			})
+diff --git a/sources/zh.wnacg/src/lib.rs b/sources/zh.wnacg/src/lib.rs
+index 8337010..f06ffe1 100644
+--- a/sources/zh.wnacg/src/lib.rs
++++ b/sources/zh.wnacg/src/lib.rs
+@@ -1,9 +1,9 @@
+ #![no_std]
+ 
+ use aidoku::{
+-	Chapter, DeepLinkHandler, DeepLinkResult, DynamicListings, DynamicSettings, GroupSetting,
+-	HashMap, ImageRequestProvider, Listing, ListingProvider, Manga, MangaPageResult,
+-	NotificationHandler, Page, Result, Setting, Source, WebLoginHandler,
++	Chapter, DeepLinkHandler, DeepLinkResult, DynamicSettings, GroupSetting, HashMap,
++	ImageRequestProvider, Manga, MangaPageResult, NotificationHandler, Page, Result, Setting,
++	Source, WebLoginHandler,
+ 	alloc::{String, Vec, vec},
+ 	imports::net::Request,
+ 	prelude::*,
+@@ -141,49 +141,6 @@ impl DeepLinkHandler for Wnacg {
+ 	}
+ }
+ 
+-impl ListingProvider for Wnacg {
+-	fn get_manga_list(&self, listing: Listing, page: i32) -> Result<MangaPageResult> {
+-		let path = match listing.id.as_str() {
+-			"dayup" => format!("/albums-favorite_ranking-page-{}-type-day", page),
+-			"weekup" => format!("/albums-favorite_ranking-page-{}-type-week", page),
+-			"monthup" => format!("/albums-favorite_ranking-page-{}-type-month", page),
+-			"update" => format!("/albums-index-page-{}.html", page),
+-			"doujinshi" => format!("/albums-index-page-{}-cate-5.html", page),
+-			"single-volume" => format!("/albums-index-page-{}-cate-6.html", page),
+-			"magazine" => format!("/albums-index-page-{}-cate-7.html", page),
+-			"korean" => format!("/albums-index-page-{}-cate-19.html", page),
+-			"korean-series" => format!("/albums-index-page-{}-cate-38.html", page),
+-			_ => bail!("Invalid listing"),
+-		};
+-
+-		let html = create_request(&path)?.html()?;
+-		html.manga_page_result()
+-	}
+-}
+-
+-impl DynamicListings for Wnacg {
+-	/// The korean category returns 404 when logged out, so the two korean
+-	/// listings are only shown after login (the app refetches listings per
+-	/// the refreshes declared in settings.json).
+-	fn get_dynamic_listings(&self) -> Result<Vec<Listing>> {
+-		if !auth::is_logged_in() {
+-			return Ok(Vec::new());
+-		}
+-		Ok(vec![
+-			Listing {
+-				id: String::from("korean"),
+-				name: String::from("韩漫"),
+-				..Default::default()
+-			},
+-			Listing {
+-				id: String::from("korean-series"),
+-				name: String::from("韩漫合集"),
+-				..Default::default()
+-			},
+-		])
+-	}
+-}
+-
+ impl WebLoginHandler for Wnacg {
+ 	fn handle_web_login(&self, key: String, cookies: HashMap<String, String>) -> Result<bool> {
+ 		if key != "login" {

@@ -1,0 +1,96 @@
+diff --git a/sources/zh.bilimanga/res/source.json b/sources/zh.bilimanga/res/source.json
+index 57717db..9f3a954 100644
+--- a/sources/zh.bilimanga/res/source.json
++++ b/sources/zh.bilimanga/res/source.json
+@@ -2,7 +2,7 @@
+ 	"info": {
+ 		"id": "zh.bilimanga",
+ 		"name": "嗶哩漫畫",
+-		"version": 5,
++		"version": 6,
+ 		"url": "https://www.bilimanga.net",
+ 		"contentRating": 1,
+ 		"languages": ["zh"],
+diff --git a/sources/zh.bilimanga/src/html/mod.rs b/sources/zh.bilimanga/src/html/mod.rs
+index 3d24948..bfdec23 100644
+--- a/sources/zh.bilimanga/src/html/mod.rs
++++ b/sources/zh.bilimanga/src/html/mod.rs
+@@ -1,4 +1,7 @@
+-use crate::{BASE_URL, net::Url};
++use crate::{
++	BASE_URL,
++	net::{MOBILE_USER_AGENT, Url},
++};
+ use aidoku::{
+ 	Manga, MangaPageResult, MangaStatus, Page, Result, Viewer,
+ 	alloc::{String, Vec, string::ToString as _},
+@@ -248,6 +251,8 @@ fn fetch_volume_chapter_map(vol_href: &str) -> Option<Vec<String>> {
+ 	let doc = Request::get(vol_url)
+ 		.ok()?
+ 		.header("Origin", BASE_URL)
++		.header("User-Agent", MOBILE_USER_AGENT)
++		.header("Accept-Language", "zh-CN,zh;q=0.9")
+ 		.html()
+ 		.ok()?;
+ 	let links = doc.select(".catalog-volume .chapter-li-a")?;
+@@ -267,6 +272,9 @@ pub trait ChapterPage {
+ 
+ impl ChapterPage for Document {
+ 	fn chapters(&self, _manga_id: &str) -> Result<Vec<aidoku::Chapter>> {
++		if self.select_first("#catelogX .d-note").is_some() {
++			bail!("網站未提供章節目錄，請用手機瀏覽器開啟漫畫確認");
++		}
+ 		let volumes = self.try_select(".catalog-volume")?;
+ 		let mut chapters: Vec<aidoku::Chapter> = Vec::new();
+ 
+@@ -349,6 +357,9 @@ pub trait PageList {
+ 
+ impl PageList for Document {
+ 	fn pages(&self) -> Result<Vec<Page>> {
++		if self.select_first("#acontentz .center-note").is_some() {
++			bail!("網站未提供本章圖片，請用手機瀏覽器開啟章節確認");
++		}
+ 		let mut pages: Vec<Page> = Vec::new();
+ 		for item in self.try_select(".imagecontent")? {
+ 			let url = item.attr("data-src").unwrap_or_default().trim().to_string();
+diff --git a/sources/zh.bilimanga/src/lib.rs b/sources/zh.bilimanga/src/lib.rs
+index f3beba5..455a91d 100644
+--- a/sources/zh.bilimanga/src/lib.rs
++++ b/sources/zh.bilimanga/src/lib.rs
+@@ -66,7 +66,10 @@ impl ImageRequestProvider for Bilimanga {
+ 		url: String,
+ 		_context: Option<aidoku::PageContext>,
+ 	) -> Result<Request> {
+-		Ok(Request::get(url)?.header("Referer", BASE_URL))
++		Ok(Request::get(url)?
++			.header("User-Agent", net::MOBILE_USER_AGENT)
++			.header("Accept-Language", "zh-CN,zh;q=0.9")
++			.header("Referer", BASE_URL))
+ 	}
+ }
+ 
+diff --git a/sources/zh.bilimanga/src/net/mod.rs b/sources/zh.bilimanga/src/net/mod.rs
+index 144481b..a9dca3e 100644
+--- a/sources/zh.bilimanga/src/net/mod.rs
++++ b/sources/zh.bilimanga/src/net/mod.rs
+@@ -9,6 +9,9 @@ use aidoku::{
+ use core::fmt::{Display, Formatter, Result as FmtResult};
+ use regex::Regex;
+ 
++// The site returns a browser notice with HTTP 200 for WebKit's default WebView UA.
++pub const MOBILE_USER_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
++
+ #[derive(Clone)]
+ pub enum Url {
+ 	Filter {
+@@ -49,6 +52,10 @@ impl Url {
+ 			.header("Accept-Language", "zh-CN,zh;q=0.9")
+ 			.header("Cookie", "night=1");
+ 
++		if matches!(self, Self::ChapterList { .. } | Self::Chapter { .. }) {
++			request = request.header("User-Agent", MOBILE_USER_AGENT);
++		}
++
+ 		// Search requires a jieqi search ticket (mirrors mihon's ensureSearchTicket)
+ 		// plus a referer pointing at the search form.
+ 		if let Url::Search { query, .. } = self {
